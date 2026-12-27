@@ -505,11 +505,13 @@
 
       <div class="ctrl-box">
         <div class="ctrl-title"><span>3. Section Slab Thickness h</span><span class="ctrl-val" id="val-h">5.0 µm</span></div>
-        <input type="range" id="slider-h" min="0.5" max="10.0" step="0.5" value="5.0" aria-label="Section slab thickness h in micrometers">
+        <input type="range" id="slider-h" min="0.5" max="60.0" step="0.5" value="5.0" aria-label="Section slab thickness h in micrometers">
         <div class="btn-group" id="h-presets">
-          <button type="button" data-h="2.0">2.0 µm Thin</button>
-          <button type="button" data-h="5.0" class="active">5.0 µm Std H&amp;E</button>
-          <button type="button" data-h="8.0">8.0 µm Thick</button>
+          <button type="button" data-h="2.0">2 µm Thin</button>
+          <button type="button" data-h="5.0" class="active">5 µm Std H&amp;E</button>
+          <button type="button" data-h="15.0">15 µm</button>
+          <button type="button" data-h="30.0">30 µm Thick</button>
+          <button type="button" data-h="60.0">60 µm</button>
         </div>
       </div>
 
@@ -1202,38 +1204,31 @@
       ctx3d.restore();
     });
 
-    // Draw the 3D Microtome Cutting Slab (two parallel tilted planes w = -h/2 and w = +h/2)
-    function slabQuad(wOff) {
-      // Plane: y*cosT + z*sinT = d0 + wOff
-      // Extend z from -5 to ep.H + 8 (clamped to block y bounds so grazing cuts stay readable)
-      const zLo = -4.0;
-      const zHi = ep.H + 7.0;
-      let yAtLo = (state.d0 + wOff - zLo * sinT) / cosT;
-      let yAtHi = (state.d0 + wOff - zHi * sinT) / cosT;
-      // Clamp to visible block span if near-tangential
-      const yClampLo = yBMin - 4;
-      const yClampHi = yBMax + 4;
-      let zA = zLo, yA = yAtLo, zB = zHi, yB = yAtHi;
-      if (Math.abs(sinT) > 0.05) {
-        if (yA > yClampHi) { yA = yClampHi; zA = (state.d0 + wOff - yA * cosT) / sinT; }
-        if (yA < yClampLo) { yA = yClampLo; zA = (state.d0 + wOff - yA * cosT) / sinT; }
-        if (yB > yClampHi) { yB = yClampHi; zB = (state.d0 + wOff - yB * cosT) / sinT; }
-        if (yB < yClampLo) { yB = yClampLo; zB = (state.d0 + wOff - yB * cosT) / sinT; }
-      }
-      return [
-        proj(-xB * 1.05, yA, zA),
-        proj(xB * 1.05, yA, zA),
-        proj(xB * 1.05, yB, zB),
-        proj(-xB * 1.05, yB, zB)
-      ];
+    // Draw the 3D Microtome Cutting Slab: its Y-Z profile clipped to the visible block, extruded along x
+    function clipSlab(poly, sign, rhs) {
+      const out = [];
+      poly.forEach(function (p, k) {
+        const q = poly[(k + 1) % poly.length];
+        const dp = sign * (p[0] * cosT + p[1] * sinT) - rhs;
+        const dq = sign * (q[0] * cosT + q[1] * sinT) - rhs;
+        if (dp <= 0) out.push(p);
+        if ((dp < 0 && dq > 0) || (dp > 0 && dq < 0)) {
+          const t = dp / (dp - dq);
+          out.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]);
+        }
+      });
+      return out;
     }
-
-    const qBack = slabQuad(-0.5 * state.h);
-    const qFront = slabQuad(+0.5 * state.h);
-
-    [qBack, qFront].forEach(function (quad, idx) {
+    const wBack = state.d0 - 0.5 * state.h, wFront = state.d0 + 0.5 * state.h;
+    let prof = [[yBMin - 4, -4], [yBMax + 4, -4], [yBMax + 4, ep.H + 7], [yBMin - 4, ep.H + 7]];
+    prof = clipSlab(clipSlab(prof, 1, wFront), -1, -wBack);
+    [wBack, wFront].forEach(function (wv, idx) {
+      const e = prof.filter(function (p) { return Math.abs(p[0] * cosT + p[1] * sinT - wv) < 1e-6; });
+      if (e.length < 2) return;
       ctx3d.beginPath();
-      quad.forEach(function (p, k) { if (k === 0) ctx3d.moveTo(p[0], p[1]); else ctx3d.lineTo(p[0], p[1]); });
+      [proj(-xB * 1.05, e[0][0], e[0][1]), proj(xB * 1.05, e[0][0], e[0][1]),
+       proj(xB * 1.05, e[1][0], e[1][1]), proj(-xB * 1.05, e[1][0], e[1][1])
+      ].forEach(function (p, k) { if (k === 0) ctx3d.moveTo(p[0], p[1]); else ctx3d.lineTo(p[0], p[1]); });
       ctx3d.closePath();
       ctx3d.fillStyle = idx === 0 ? "rgba(14, 165, 233, 0.16)" : "rgba(14, 165, 233, 0.22)";
       ctx3d.fill();
@@ -1241,16 +1236,18 @@
       ctx3d.strokeStyle = idx === 1 ? "#0284c7" : "rgba(2, 132, 199, 0.65)";
       ctx3d.stroke();
     });
-
-    // Connect slab thickness edges
     ctx3d.strokeStyle = "rgba(2, 132, 199, 0.75)";
     ctx3d.lineWidth = 1.2;
-    for (let k = 0; k < 4; k++) {
+    [-xB * 1.05, xB * 1.05].forEach(function (x) {
+      if (prof.length < 3) return;
       ctx3d.beginPath();
-      ctx3d.moveTo(qBack[k][0], qBack[k][1]);
-      ctx3d.lineTo(qFront[k][0], qFront[k][1]);
+      prof.forEach(function (p, k) {
+        const q = proj(x, p[0], p[1]);
+        if (k === 0) ctx3d.moveTo(q[0], q[1]); else ctx3d.lineTo(q[0], q[1]);
+      });
+      ctx3d.closePath();
       ctx3d.stroke();
-    }
+    });
 
     // =====================================================================
     // INSET: Exact 2D Y-Z Side-Profile Cross-Section (Top-Left Corner)
@@ -1271,7 +1268,7 @@
     ctx3d.rect(ix + 1, iy + 20, iw - 2, ih - 21);
     ctx3d.clip();
 
-    const yViewHalf = Math.max(2.6 * dy, (ev.n_app + 2) * dy * 0.62);
+    const yViewHalf = Math.max(2.6 * dy, (ev.raw_hit_row_count + 2) * dy * 0.62);
     const zViewSpan = Math.max(ep.H + 14, 34);
     const insetScale = Math.min((iw - 20) / (2 * yViewHalf), (ih - 34) / zViewSpan);
     const iy0 = iy + ih - 18;
@@ -1315,7 +1312,7 @@
     // Draw tilted slab polygon in Y-Z inset
     // Line along v: y(v) = -v*sinT + (d0+w)*cosT, z(v) = v*cosT + (d0+w)*sinT
     const vRef = -yCenterCut * sinT + ep.z_nuc * cosT;
-    const vExt = 180;
+    const vExt = 180 + 2 * yViewHalf;
     function slabPt(v, w) {
       return toInset(-v * sinT + (state.d0 + w) * cosT, v * cosT + (state.d0 + w) * sinT);
     }
@@ -1335,10 +1332,11 @@
 
     // Legend pill bottom-right
     ctx3d.fillStyle = "rgba(15, 23, 42, 0.80)";
-    ctx3d.fillRect(W - 216, H - 34, 206, 24);
+    const wide = ev.raw_hit_row_count > 9 ? 16 : 0;
+    ctx3d.fillRect(W - 216 - wide, H - 34, 206 + wide, 24);
     ctx3d.fillStyle = "#f8fafc";
     ctx3d.font = "11px sans-serif";
-    ctx3d.fillText("Gold rim = nucleus inside slab (" + ev.raw_hit_row_count + " rows)", W - 208, H - 18);
+    ctx3d.fillText("Gold rim = nucleus inside slab (" + ev.raw_hit_row_count + " rows)", W - 208 - wide, H - 18);
   }
 
   // =========================================================================
@@ -1401,7 +1399,7 @@
     ctx2d.fillRect(0, pyApexC, W, pyBaseC - pyApexC);
 
     // 4. Exact hexagonal cell boundaries sliced on w = 0
-    if (state.showWalls) {
+    if (state.showWalls && (state.h <= 5 || ep.rx / umPerPx >= 1.2)) {
       const cells = ENG.getVisibleCellPolygons(ep, state.theta, state.d0, uMin, uMax);
       cells.forEach(function (cell) {
         const poly = cell.poly;
@@ -1421,6 +1419,27 @@
         }
         ctx2d.fill();
         ctx2d.lineWidth = 1.0;
+        ctx2d.stroke();
+      });
+    }
+
+    // 4b. Thick slab: faint outlines of cells in front of or behind the central plane
+    if (state.showWalls && ep.rx / umPerPx >= 4) {
+      ctx2d.strokeStyle = state.renderMode === "he" ? "rgba(150, 70, 110, 0.38)" : "rgba(71, 85, 105, 0.38)";
+      ctx2d.lineWidth = 0.9;
+      ev.tiers.forEach(function (t) {
+        const w = Math.max(-0.5 * state.h, Math.min(0.5 * state.h, t.s));
+        if (Math.abs(w) <= 2.5) return;
+        ctx2d.beginPath();
+        for (let i = Math.floor(uMin / ep.W) - 1; i <= Math.ceil(uMax / ep.W) + 1; i++) {
+          const poly = ENG.sliceHexCellPolygon(ep, state.theta, state.d0 + w, i, t.j);
+          if (poly.length < 3) continue;
+          poly.forEach(function (pt, idx) {
+            const p = toPx(pt[0], pt[1]);
+            if (idx === 0) ctx2d.moveTo(p[0], p[1]); else ctx2d.lineTo(p[0], p[1]);
+          });
+          ctx2d.closePath();
+        }
         ctx2d.stroke();
       });
     }
@@ -1447,9 +1466,24 @@
       const iMax = Math.ceil((uMax - t.xOffset) / ep.W) + 1;
       const rxPx = t.aU / umPerPx;
       const ryPx = t.aV / umPerPx;
-      if (rxPx < 0.8 || ryPx < 0.8) return;
+      const minPx = state.h > 5 ? Math.min(0.8, 0.5 * ep.rx / umPerPx) : 0.8; // stay visible when zoomed far out
+      if (rxPx < minPx || ryPx < minPx) return;
 
       const alpha = Math.max(0.32, Math.min(0.95, 0.95 - 0.52 * Math.pow(t.grazingRatio, 1.2)));
+      if (state.h > 5 && ep.rx / umPerPx < 4) { // far zoomed out: one path per row keeps the slider smooth
+        ctx2d.save();
+        ctx2d.globalAlpha = alpha;
+        ctx2d.fillStyle = state.renderMode === "he" ? "#522d87" : getTierColor(t.j);
+        ctx2d.beginPath();
+        for (let i = iMin; i <= iMax; i++) {
+          const p = toPx(i * ep.W + t.xOffset, t.vMid);
+          ctx2d.moveTo(p[0] + rxPx, p[1]);
+          ctx2d.ellipse(p[0], p[1], rxPx, ryPx, 0, 0, Math.PI * 2);
+        }
+        ctx2d.fill();
+        ctx2d.restore();
+        return;
+      }
       for (let i = iMin; i <= iMax; i++) {
         const uc = i * ep.W + t.xOffset;
         const p = toPx(uc, t.vMid);
@@ -1524,7 +1558,7 @@
         ctx2d.moveTo(rx - 6, pyT);
         ctx2d.lineTo(rx + 8, pyT);
         ctx2d.stroke();
-        if (ev.tiers.length <= 12 || idx % 2 === 0 || idx === ev.tiers.length - 1) {
+        if (ev.tiers.length <= 12 || idx % Math.max(2, Math.ceil(ev.tiers.length / 14)) === 0 || idx === ev.tiers.length - 1) {
           ctx2d.fillStyle = "#0f172a";
           ctx2d.font = "bold 9px monospace";
           ctx2d.fillText("T" + (idx + 1), rx + 10, pyT + 3);
@@ -1534,9 +1568,9 @@
       // Labels for Lumen & Basement Membrane
       ctx2d.fillStyle = "#334155";
       ctx2d.font = "bold 10px sans-serif";
-      ctx2d.fillText("LUMEN (Apical)", 78, Math.max(22, Math.min(pyApexC - 10, H - 60)));
+      ctx2d.fillText("LUMEN (Apical)", 78, Math.max(22, Math.min((state.h > 5 ? pyApexMax : pyApexC) - 10, H - 60)));
       ctx2d.fillStyle = "#9d174d";
-      ctx2d.fillText("BASEMENT MEMBRANE", 78, Math.min(H - 14, Math.max(42, pyBaseC + 16)));
+      ctx2d.fillText("BASEMENT MEMBRANE", 78, Math.min(H - 14, Math.max(42, (state.h > 5 ? pyBaseMin : pyBaseC) + 16)));
       ctx2d.restore();
 
       // Scale bar bottom-right
@@ -1544,6 +1578,7 @@
       let barPx = barUm / umPerPx;
       if (barPx > 190) { barUm = 10; barPx = barUm / umPerPx; }
       if (barPx < 32) { barUm = 50; barPx = barUm / umPerPx; }
+      if (state.h > 5 && barPx < 32) { barUm = 200; barPx = barUm / umPerPx; }
       const bx1 = W - 16, bx0 = bx1 - barPx, by = H - 18;
       ctx2d.fillStyle = "rgba(255,255,255,0.92)";
       ctx2d.fillRect(bx0 - 8, by - 20, barPx + 16, 26);
@@ -1588,6 +1623,7 @@
       if (s.max_n_app > maxY) maxY = s.max_n_app;
     });
     maxY = Math.ceil(maxY * 1.1);
+    maxY = Math.max(maxY, ENG.evaluateSlice(state.ep, state.h, state.theta, state.d0).n_app + 1);
 
     function tx(deg) { return pad.l + (deg / 86.0) * pw; }
     function ty(n) { return pad.t + ph - (n / maxY) * ph; }
@@ -1616,7 +1652,7 @@
       ctxPhase.textAlign = "center";
       ctxPhase.fillText(deg + "°", x, pad.t + ph + 16);
     }
-    const yStep = maxY > 18 ? 5 : (maxY > 10 ? 2 : 1);
+    const yStep = maxY > 60 ? 20 : maxY > 18 ? 5 : (maxY > 10 ? 2 : 1);
     for (let y = 0; y <= maxY; y += yStep) {
       const py = ty(y);
       ctxPhase.beginPath(); ctxPhase.moveTo(pad.l, py); ctxPhase.lineTo(pad.l + pw, py); ctxPhase.stroke();
@@ -1734,7 +1770,9 @@
     document.getElementById("kpi-layers-sub").textContent =
       ev.n_app <= 1
         ? "True 3D: 1-cell monolayer (accurate!)"
-        : "ILLUSION — True 3D is still 1-cell thick!";
+        : (state.h > 5 && ev.delta_v_um < 0.5 * (ev.tiers[0].vMax - ev.tiers[0].vMin)
+          ? "Rows overlap: looks crowded. True 3D is 1 cell thick"
+          : "ILLUSION — True 3D is still 1-cell thick!");
 
     document.getElementById("kpi-angle").textContent = state.theta.toFixed(2) + "°";
     document.getElementById("kpi-grazing").textContent = (90 - state.theta).toFixed(2) + "° to basement membrane";
